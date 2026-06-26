@@ -207,7 +207,6 @@ export function makeSign(): THREE.Group {
 export function makeWell(): THREE.Group {
   const group = new THREE.Group();
   const stone = new THREE.MeshStandardMaterial({ color: 0x626058, roughness: 1 });
-  const black = new THREE.MeshStandardMaterial({ color: 0x020304, roughness: 0.4 });
   const wood = new THREE.MeshStandardMaterial({ color: 0x2d2119, roughness: 1 });
 
   // Stone wall
@@ -217,11 +216,56 @@ export function makeWell(): THREE.Group {
   wall.receiveShadow = true;
   group.add(wall);
 
-  // Water
-  const water = new THREE.Mesh(new THREE.CircleGeometry(1.22, 24), black);
+  // Water surface with animated shader
+  const waterMaterial = new THREE.ShaderMaterial({
+    uniforms: {
+      uTime: { value: 0 },
+      uColor: { value: new THREE.Color(0x020203) },
+    },
+    vertexShader: `
+      varying vec2 vUv;
+      void main() {
+        vec4 mvPosition = modelViewMatrix * vec4(position, 1.0);
+        gl_Position = projectionMatrix * mvPosition;
+        vUv = uv;
+      }
+    `,
+    fragmentShader: `
+      uniform float uTime;
+      uniform vec3 uColor;
+      varying vec2 vUv;
+
+      float hash(vec2 p) {
+        return fract(sin(dot(p, vec2(127.1, 311.7))) * 43758.5453123);
+      }
+
+      float noise(vec2 p) {
+        vec2 i = floor(p);
+        vec2 f = fract(p);
+        f = f * f * (3.0 - 2.0 * f);
+        return mix(
+          mix(hash(i), hash(i + vec2(1.0, 0.0)), f.x),
+          mix(hash(i + vec2(0.0, 1.0)), hash(i + vec2(1.0, 1.0)), f.x),
+          f.y
+        );
+      }
+
+      void main() {
+        float n = noise(vUv * 10.0 + uTime * 0.4);
+        float highlight = smoothstep(0.55, 0.75, n) * 0.2;
+        vec3 finalColor = uColor + vec3(0.0, highlight * 0.3, highlight * 0.2);
+        gl_FragColor = vec4(finalColor, 0.85);
+      }
+    `,
+    transparent: true,
+    depthWrite: false,
+  });
+
+  const water = new THREE.Mesh(new THREE.CircleGeometry(1.22, 24), waterMaterial);
   water.rotation.x = -Math.PI / 2;
   water.position.y = 0.12;
   group.add(water);
+  group.userData.waterMaterial = waterMaterial;
 
   // Wooden posts
   for (const side of [-1, 1]) {
@@ -242,10 +286,11 @@ export function makeWell(): THREE.Group {
 /**
  * Creates the ground plane
  */
-export function makeGround(): THREE.Mesh {
+export function makeGround(material?: THREE.MeshStandardMaterial): THREE.Mesh {
+  const groundMaterial = material || new THREE.MeshStandardMaterial({ color: 0x303f22, roughness: 1 });
   const ground = new THREE.Mesh(
     new THREE.PlaneGeometry(180, 180, 24, 24),
-    new THREE.MeshStandardMaterial({ color: 0x303f22, roughness: 1 })
+    groundMaterial
   );
   ground.rotation.x = -Math.PI / 2;
   ground.receiveShadow = true;
@@ -255,8 +300,8 @@ export function makeGround(): THREE.Mesh {
 /**
  * Creates the path
  */
-export function makePath(): THREE.Mesh {
-  const pathMaterial = new THREE.MeshStandardMaterial({ color: 0x5d4d35, roughness: 1 });
+export function makePath(material?: THREE.MeshStandardMaterial): THREE.Mesh {
+  const pathMaterial = material || new THREE.MeshStandardMaterial({ color: 0x5d4d35, roughness: 1 });
   const path = new THREE.Mesh(new THREE.PlaneGeometry(5.4, 95), pathMaterial);
   path.rotation.x = -Math.PI / 2;
   path.position.set(0, 0.018, -24);
@@ -266,50 +311,20 @@ export function makePath(): THREE.Mesh {
 /**
  * Creates the village square
  */
-export function makeSquare(): THREE.Mesh {
-  const pathMaterial = new THREE.MeshStandardMaterial({ color: 0x5d4d35, roughness: 1 });
-  const square = new THREE.Mesh(new THREE.CircleGeometry(18, 48), pathMaterial);
+export function makeSquare(material?: THREE.MeshStandardMaterial): THREE.Mesh {
+  const squareMaterial = material || new THREE.MeshStandardMaterial({ color: 0x5d4d35, roughness: 1 });
+  const square = new THREE.Mesh(new THREE.CircleGeometry(18, 48), squareMaterial);
   square.rotation.x = -Math.PI / 2;
   square.position.set(0, 0.02, -48);
   return square;
 }
 
 /**
- * Creates instanced grass
- */
-export function makeGrass(random: () => number): THREE.InstancedMesh {
-  const grassGeometry = new THREE.PlaneGeometry(0.14, 1.05);
-  grassGeometry.translate(0, 0.52, 0);
-  const grassMaterial = new THREE.MeshStandardMaterial({
-    color: 0x4e6b31,
-    roughness: 1,
-    side: THREE.DoubleSide,
-  });
-  const grass = new THREE.InstancedMesh(grassGeometry, grassMaterial, 2600);
-  const dummy = new THREE.Object3D();
-
-  for (let index = 0; index < 2600; index += 1) {
-    const x = random() * 160 - 80;
-    const z = random() * 130 - 84;
-    const nearPath = Math.abs(x) < 3.1 && z < 22 && z > -72;
-    const villageSquare = Math.hypot(x, z + 48) < 17.2;
-    dummy.position.set(x, 0.025, z);
-    dummy.rotation.set(0, random() * Math.PI, (random() - 0.5) * 0.16);
-    const height = nearPath || villageSquare ? 0.22 + random() * 0.26 : 0.52 + random() * 1.25;
-    dummy.scale.set(0.8 + random() * 1.8, height, 0.8 + random() * 0.6);
-    dummy.updateMatrix();
-    grass.setMatrixAt(index, dummy.matrix);
-  }
-  grass.instanceMatrix.needsUpdate = true;
-  return grass;
-}
-
-/**
  * Creates swaying reeds
  */
-export function makeReeds(random: () => number, count: number = 150): THREE.Mesh[] {
+export function makeReeds(random: () => number, count: number = 150, material?: THREE.MeshStandardMaterial): THREE.Mesh[] {
   const swayers: THREE.Mesh[] = [];
-  const reedMaterial = new THREE.MeshStandardMaterial({
+  const reedMaterial = material || new THREE.MeshStandardMaterial({
     color: 0x6f7d43,
     roughness: 1,
     side: THREE.DoubleSide,

@@ -3,8 +3,9 @@ import * as THREE from "three";
 import { ErrorBoundary } from "./components/UI/ErrorBoundary";
 import { LoadingScreen, HUD, Messages, StartScreen } from "./components/UI";
 import { GameTarget, Progress, CollisionBox, DEFAULT_CONFIG } from "./types/game";
-import { seededRandom, villagerResponses, makeHouse, makeVillager, makeTree, makeSign, makeWell } from "./utils/objects";
+import { seededRandom, villagerResponses, makeHouse, makeVillager, makeTree, makeSign, makeWell, makeGround, makePath, makeSquare, makeReeds } from "./utils/objects";
 import { canMoveTo } from "./utils/collision";
+import { SpatialGrid } from "./utils/SpatialGrid";
 
 export default function App() {
   const mountRef = useRef<HTMLDivElement | null>(null);
@@ -12,7 +13,7 @@ export default function App() {
   const [started, setStarted] = useState(false);
   const [locked, setLocked] = useState(false);
   const [prompt, setPrompt] = useState<string | null>(null);
-  const [progress, setProgress] = useState<Progress>({ villagers: 0, signRead: false, wellSeen: false });
+  const [progress, setProgress] = useState<Progress>({ villagers: 0, signRead: false, wellSeen: false, doorFound: false });
   const [messages, setMessages] = useState<string[]>([
     "You wake in wet grass. The village is close enough to hear, but it makes no sound.",
   ]);
@@ -31,11 +32,31 @@ export default function App() {
   const lastPromptRef = useRef<string | null>(null);
   const lastTimeRef = useRef<number>(0);
   const animationIdRef = useRef<number>(0);
+  const [performanceStats, setPerformanceStats] = useState<{
+    fps: number;
+    frameTime: number;
+    collidersChecked: number;
+    objectsCulled: number;
+    memory: number;
+  }>({ fps: 0, frameTime: 0, collidersChecked: 0, objectsCulled: 0, memory: 0 });
   
   const encounteredVillagersRef = useRef<Set<string>>(new Set());
   const signReadRef = useRef<boolean>(false);
   const wellSeenRef = useRef<boolean>(false);
   const activeTargetRef = useRef<GameTarget | null>(null);
+  const targetsRef = useRef<GameTarget[]>([]);
+  const collidersRef = useRef<CollisionBox[]>([]);
+  const spatialGridRef = useRef<SpatialGrid | null>(null);
+  const startedRef = useRef<boolean>(false);
+  const lockedRef = useRef<boolean>(false);
+  const doorGroupRef = useRef<THREE.Group | null>(null);
+  const doorTargetRef = useRef<GameTarget | null>(null);
+  const doorOpenedRef = useRef<boolean>(false);
+
+  useEffect(() => { targetsRef.current = targets; }, [targets]);
+  useEffect(() => { collidersRef.current = colliders; }, [colliders]);
+  useEffect(() => { startedRef.current = started; }, [started]);
+  useEffect(() => { lockedRef.current = locked; }, [locked]);
 
   // Add message to the log
   const addMessage = useCallback((text: string) => {
@@ -69,32 +90,19 @@ export default function App() {
     }
   }, []);
 
-  // Handle key down
-  const onKeyDown = useCallback((event: KeyboardEvent) => {
-    keysRef.current.add(event.code);
-    if (event.code === "KeyE" && started) {
-      interact();
-    }
-  }, [started]);
-
-  // Handle key up
-  const onKeyUp = useCallback((event: KeyboardEvent) => {
-    keysRef.current.delete(event.code);
-  }, []);
-
   // Find active target
   const findActiveTarget = useCallback((): GameTarget | null => {
     if (!playerRef.current) return null;
 
     let best: GameTarget | null = null;
     let bestDistance = Infinity;
-    
-    for (const target of targets) {
+
+    for (const target of targetsRef.current) {
       const position = new THREE.Vector3();
       target.object.getWorldPosition(position);
       const distance = Math.hypot(
-        position.x - playerRef.current.position.x,
-        position.z - playerRef.current.position.z
+        position.x - playerRef.current!.position.x,
+        position.z - playerRef.current!.position.z
       );
       if (distance < target.radius && distance < bestDistance) {
         best = target;
@@ -102,7 +110,7 @@ export default function App() {
       }
     }
     return best;
-  }, [targets]);
+  }, []);
 
   // Handle interaction
   const interact = useCallback(() => {
@@ -114,16 +122,29 @@ export default function App() {
       return;
     }
 
-    activeTarget.used = true;
+    setTargets((current) =>
+      current.map((t) => (t.id === activeTarget.id ? { ...t, used: true } : t))
+    );
 
     if (activeTarget.kind === "villager") {
       encounteredVillagersRef.current.add(activeTarget.id);
       addMessage(activeTarget.responses[0]);
-      
-      if (encounteredVillagersRef.current.size >= 4 && signReadRef.current) {
+
+      if (
+        encounteredVillagersRef.current.size >= 4 &&
+        signReadRef.current &&
+        !doorOpenedRef.current
+      ) {
+        doorOpenedRef.current = true;
         addMessage("Four villagers have refused you. Somewhere inside the village, a door unlatches by itself.");
+        if (doorGroupRef.current) {
+          doorGroupRef.current.visible = true;
+          if (doorTargetRef.current) {
+            setTargets((current) => [...current, doorTargetRef.current!]);
+          }
+        }
       }
-      
+
       updateProgress({ villagers: encounteredVillagersRef.current.size });
       return;
     }
@@ -135,10 +156,38 @@ export default function App() {
       return;
     }
 
-    wellSeenRef.current = true;
-    addMessage(activeTarget.responses[0]);
-    updateProgress({ wellSeen: true });
-  }, [findActiveTarget, addMessage, updateProgress, targets]);
+    if (activeTarget.kind === "well") {
+      wellSeenRef.current = true;
+      addMessage(activeTarget.responses[0]);
+      updateProgress({ wellSeen: true });
+      return;
+    }
+
+    if (activeTarget.kind === "door") {
+      addMessage(activeTarget.responses[0]);
+      updateProgress({ doorFound: true });
+      setTimeout(() => {
+        addMessage("The room behind the door is empty. It has always been empty. The village knows.");
+      }, 4000);
+      return;
+    }
+  }, [findActiveTarget, addMessage, updateProgress, setTargets]);
+
+  // Handle key down
+  const onKeyDown = useCallback((event: KeyboardEvent) => {
+    keysRef.current.add(event.code);
+    if (event.code === "KeyE" && startedRef.current) {
+      interact();
+    }
+  }, [interact]);
+
+  // Handle key up
+  const onKeyUp = useCallback((event: KeyboardEvent) => {
+    keysRef.current.delete(event.code);
+  }, []);
+
+  // Frustum for culling
+  const frustumRef = useRef<THREE.Frustum | null>(null);
 
   // Handle window resize
   const onResize = useCallback(() => {
@@ -150,19 +199,29 @@ export default function App() {
     cameraRef.current.aspect = width / height;
     cameraRef.current.updateProjectionMatrix();
     rendererRef.current.setSize(width, height);
+    
+    // Update frustum when camera changes
+    if (frustumRef.current) {
+      const cameraViewProjection = cameraRef.current.projectionMatrix.clone().multiply(
+        cameraRef.current.matrixWorldInverse
+      );
+      frustumRef.current.setFromProjectionMatrix(cameraViewProjection);
+    }
   }, []);
 
   // Update prompt
   const updatePrompt = useCallback(() => {
     const activeTarget = findActiveTarget();
     activeTargetRef.current = activeTarget;
-    
+
     const nextPrompt = activeTarget
       ? activeTarget.kind === "villager"
         ? `Press E to ask ${activeTarget.label}`
         : activeTarget.kind === "sign"
           ? "Press E to read the village sign"
-          : "Press E to look into the well"
+          : activeTarget.kind === "well"
+            ? "Press E to look into the well"
+            : "Press E to open the door"
       : null;
 
     if (nextPrompt !== lastPromptRef.current) {
@@ -170,6 +229,38 @@ export default function App() {
       setPrompt(nextPrompt);
     }
   }, [findActiveTarget]);
+
+  // Restart the experience
+  const restart = useCallback(() => {
+    setProgress({ villagers: 0, signRead: false, wellSeen: false, doorFound: false });
+    setMessages(["You wake in wet grass. The village is close enough to hear, but it makes no sound."]);
+    setTargets((current) =>
+      current.map((t) => ({ ...t, used: false }))
+    );
+    setStarted(false);
+    setLocked(false);
+    setPrompt(null);
+    encounteredVillagersRef.current.clear();
+    signReadRef.current = false;
+    wellSeenRef.current = false;
+    doorOpenedRef.current = false;
+    activeTargetRef.current = null;
+
+    if (playerRef.current) {
+      playerRef.current.position.set(0, DEFAULT_CONFIG.player.height, 18);
+      yawRef.current = 0;
+      pitchRef.current = 0;
+    }
+    if (doorGroupRef.current) {
+      doorGroupRef.current.visible = false;
+    }
+    if (doorTargetRef.current) {
+      doorTargetRef.current.used = false;
+    }
+    if (document.pointerLockElement === rendererRef.current?.domElement) {
+      document.exitPointerLock();
+    }
+  }, [setProgress, setMessages, setTargets, setStarted, setLocked, setPrompt]);
 
   // Request pointer lock
   const requestPointerLock = useCallback(() => {
@@ -228,18 +319,74 @@ export default function App() {
     sun.shadow.camera.bottom = -70;
     scene.add(sun);
 
+    // Audio setup
+    const listener = new THREE.AudioListener();
+    camera.add(listener);
+
+    let audioContext: AudioContext | null = null;
+    try {
+      audioContext = listener.context;
+      const noiseBuffer = audioContext.createBuffer(1, audioContext.sampleRate * 2, audioContext.sampleRate);
+      const data = noiseBuffer.getChannelData(0);
+      let lastOut = 0;
+      for (let i = 0; i < data.length; i++) {
+        const white = Math.random() * 2 - 1;
+        lastOut = (lastOut + 0.02 * white) / 1.02;
+        data[i] = lastOut * 3.5;
+      }
+      const wind = new THREE.Audio(listener);
+      wind.setBuffer(noiseBuffer);
+      wind.setLoop(true);
+      wind.setVolume(0.12);
+      wind.play();
+
+      const drone = audioContext.createOscillator();
+      drone.type = "sine";
+      drone.frequency.value = 55;
+      const droneGain = audioContext.createGain();
+      droneGain.gain.value = 0.04;
+      drone.connect(droneGain);
+      droneGain.connect(audioContext.destination);
+      drone.start();
+    } catch (e) {
+      console.warn("Audio initialization failed:", e);
+    }
+
     // Create world with chunked loading to prevent lag
     const newTargets: GameTarget[] = [];
     const newColliders: CollisionBox[] = [];
     const newSwayers: THREE.Object3D[] = [];
     
+    // Shared materials to reduce memory usage
+    const sharedMaterials = {
+      grass: new THREE.MeshStandardMaterial({
+        color: 0x4e6b31,
+        roughness: 1,
+        side: THREE.DoubleSide,
+      }),
+      reed: new THREE.MeshStandardMaterial({
+        color: 0x6f7d43,
+        roughness: 1,
+        side: THREE.DoubleSide,
+      }),
+      path: new THREE.MeshStandardMaterial({ color: 0x5d4d35, roughness: 1 }),
+      ground: new THREE.MeshStandardMaterial({ color: 0x303f22, roughness: 1 }),
+    } as const;
+    
     // Use setTimeout to chunk the loading and allow UI updates
     // Chunk 1: Ground, paths, square (immediate)
     setLoadingProgress(5);
     setLoadingStatus("Creating ground...");
-    scene.add(makeGround());
-    scene.add(makePath());
-    scene.add(makeSquare());
+    const ground = makeGround(sharedMaterials.ground);
+    scene.add(ground);
+    // Use shared materials for path and square
+    const path = makePath();
+    path.material = sharedMaterials.path;
+    scene.add(path);
+    
+    const square = makeSquare();
+    square.material = sharedMaterials.path;
+    scene.add(square);
 
     // Chunk 2: Grass - split into smaller chunks to prevent blocking
     // This is the most expensive operation (2600 instances)
@@ -249,12 +396,7 @@ export default function App() {
       
       const grassGeometry = new THREE.PlaneGeometry(0.14, 1.05);
       grassGeometry.translate(0, 0.52, 0);
-      const grassMaterial = new THREE.MeshStandardMaterial({
-        color: 0x4e6b31,
-        roughness: 1,
-        side: THREE.DoubleSide,
-      });
-      const grass = new THREE.InstancedMesh(grassGeometry, grassMaterial, 2600);
+      const grass = new THREE.InstancedMesh(grassGeometry, sharedMaterials.grass, 2600);
       const dummy = new THREE.Object3D();
       
       // Process grass in chunks of 400
@@ -306,6 +448,19 @@ export default function App() {
         });
       }
       setColliders([...newColliders]);
+      
+      // Initialize spatial grid after colliders are set
+      setTimeout(() => {
+        spatialGridRef.current = new SpatialGrid({
+          cellSize: 15,
+          worldBounds: DEFAULT_CONFIG.worldBounds
+        });
+        collidersRef.current.forEach(collider => {
+          spatialGridRef.current?.add(collider);
+        });
+        console.log("Spatial grid initialized:", spatialGridRef.current?.getDebugInfo());
+      }, 0);
+      
       setLoadingProgress(30);
     }, 10);
 
@@ -405,12 +560,38 @@ export default function App() {
       setLoadingProgress(75);
     }, 50);
 
-    // Chunk 8: Reeds
+    // Chunk 8: Door (hidden initially)
+    setTimeout(() => {
+      const doorGroup = new THREE.Group();
+      const frameMat = new THREE.MeshStandardMaterial({ color: 0x3a2f24, roughness: 0.9 });
+      const doorMat = new THREE.MeshStandardMaterial({ color: 0x211918, roughness: 0.8 });
+      const frame = new THREE.Mesh(new THREE.BoxGeometry(1.3, 2.6, 0.18), frameMat);
+      frame.position.y = 1.3;
+      doorGroup.add(frame);
+      const doorLeaf = new THREE.Mesh(new THREE.BoxGeometry(1.1, 2.4, 0.08), doorMat);
+      doorLeaf.position.set(0.6, 1.2, 0.1);
+      doorGroup.add(doorLeaf);
+      doorGroup.position.set(0, 0, -66);
+      doorGroup.visible = false;
+      scene.add(doorGroup);
+      doorGroupRef.current = doorGroup;
+      doorTargetRef.current = {
+        id: "door",
+        label: "the open doorway",
+        kind: "door",
+        object: doorGroup,
+        radius: 2.2,
+        used: false,
+        responses: ["The doorway opens onto nothing. The field does not extend this far inward."],
+      };
+    }, 60);
+
+    // Chunk 9: Reeds
     setTimeout(() => {
       setLoadingProgress(80);
       setLoadingStatus("Creating reeds...");
       
-      const reeds = makeReeds(random);
+      const reeds = makeReeds(random, 150, sharedMaterials.reed);
       reeds.forEach((reed) => scene.add(reed));
       newSwayers.push(...reeds);
       swayersRef.current = newSwayers;
@@ -422,7 +603,7 @@ export default function App() {
       setTimeout(() => {
         setLoading(false);
       }, 200);
-    }, 60);
+    }, 70);
 
     // Add event listeners
     document.addEventListener("pointerlockchange", onPointerLockChange);
@@ -431,10 +612,30 @@ export default function App() {
     window.addEventListener("keyup", onKeyUp);
     window.addEventListener("resize", onResize);
 
+    // Initialize frustum
+    const cameraViewProjection = camera.projectionMatrix.clone().multiply(camera.matrixWorldInverse);
+    const frustum = new THREE.Frustum();
+    frustum.setFromProjectionMatrix(cameraViewProjection);
+    frustumRef.current = frustum;
+
     // Animation loop
+    let frameCount = 0;
     const animate = (time: number) => {
       const delta = Math.min((time - lastTimeRef.current) / 1000, 0.05);
       lastTimeRef.current = time;
+      
+      // Update frustum every frame
+      if (cameraRef.current) {
+        const cameraViewProjection = cameraRef.current.projectionMatrix.clone().multiply(
+          cameraRef.current.matrixWorldInverse
+        );
+        frustumRef.current?.setFromProjectionMatrix(cameraViewProjection);
+      }
+
+      // Performance monitoring
+      const frameStart = performance.now();
+      let collidersChecked = 0;
+      let objectsCulled = 0;
 
       // Handle movement with improved collision detection
       if (playerRef.current && cameraRef.current && document.pointerLockElement === rendererRef.current?.domElement) {
@@ -462,13 +663,25 @@ export default function App() {
           const nextPosition = playerRef.current.position.clone().add(movement);
           
           // Use improved collision detection that prevents corner clipping
+          // const startColliders = collidersRef.current.length;
           const resolvedPosition = canMoveTo(
             playerRef.current.position,
             nextPosition,
-            colliders,
+            collidersRef.current,
             DEFAULT_CONFIG.player.radius,
-            DEFAULT_CONFIG
+            DEFAULT_CONFIG,
+            spatialGridRef.current || undefined
           );
+          
+          // Track how many colliders were actually checked
+          if (spatialGridRef.current) {
+            const nearbyColliders = spatialGridRef.current.getNearby(
+              nextPosition.x, nextPosition.z
+            );
+            collidersChecked = nearbyColliders.length;
+          } else {
+            collidersChecked = collidersRef.current.length;
+          }
           
           playerRef.current.position.copy(resolvedPosition);
         }
@@ -479,14 +692,45 @@ export default function App() {
         playerRef.current.position.y = DEFAULT_CONFIG.player.height + Math.sin(time * 0.002) * 0.012;
       }
 
-      // Animate swaying objects
+      // Animate swaying objects with frustum culling
       for (let index = 0; index < swayersRef.current.length; index += 1) {
-        swayersRef.current[index].rotation.z = Math.sin(time * 0.0015 + index * 0.37) * 0.075;
+        const swayer = swayersRef.current[index];
+
+        // Skip animation if object is outside frustum
+        if (frustumRef.current && !frustumRef.current.intersectsObject(swayer)) {
+          swayer.visible = false;
+          objectsCulled++;
+          continue;
+        }
+        
+        swayer.visible = true;
+        swayer.rotation.z = Math.sin(time * 0.0015 + index * 0.37) * 0.075;
       }
 
-      // Animate villagers
-      for (const target of targets) {
+      // Animate villagers with frustum culling and distance-based activation
+      for (const target of targetsRef.current) {
         if (target.kind !== "villager") continue;
+
+        // Skip animation if object is outside frustum
+        if (frustumRef.current && !frustumRef.current.intersectsObject(target.object)) {
+          target.object.visible = false;
+          objectsCulled++;
+          continue;
+        }
+        
+        // Skip complex animations for distant villagers
+        if (playerRef.current) {
+          const distance = playerRef.current.position.distanceTo(target.object.position);
+          if (distance > 30) {
+            // Simple animation for distant villagers
+            target.object.position.y = (Number(target.object.userData.baseY) || 0) + 
+              Math.sin(time * 0.001) * 0.015;
+            target.object.visible = true;
+            continue;
+          }
+        }
+        
+        target.object.visible = true;
         const baseY = Number(target.object.userData.baseY) || 0;
         target.object.position.y = baseY + Math.sin(time * 0.0018 + target.object.position.x) * 0.025;
         if (playerRef.current) {
@@ -498,7 +742,33 @@ export default function App() {
         }
       }
 
+      // Animate well water
+      for (const target of targetsRef.current) {
+        if (target.kind !== "well") continue;
+        const material = target.object.userData.waterMaterial as THREE.ShaderMaterial | undefined;
+        if (material) {
+          material.uniforms.uTime.value = time * 0.001;
+        }
+      }
+
       updatePrompt();
+
+      // Update performance stats every 10 frames
+      frameCount++;
+      if (frameCount % 10 === 0) {
+        const frameEnd = performance.now();
+        const frameTime = frameEnd - frameStart;
+        const fps = Math.round(1000 / frameTime);
+        const memory = (performance as any).memory?.usedJSHeapSize / 1048576 || 0;
+        
+        setPerformanceStats({
+          fps,
+          frameTime: Math.round(frameTime * 10) / 10,
+          collidersChecked,
+          objectsCulled,
+          memory: Math.round(memory * 10) / 10
+        });
+      }
 
       // Render
       renderer.render(scene, camera);
@@ -536,7 +806,22 @@ export default function App() {
           material.dispose();
         }
       });
+      
+      // Clean up spatial grid
+      spatialGridRef.current?.clear();
+      spatialGridRef.current = null;
+      
       renderer.dispose();
+
+      // Stop any playing audio
+      try {
+        const audioListener = camera.children.find(
+          (child) => child instanceof THREE.AudioListener
+        ) as THREE.AudioListener | undefined;
+        audioListener?.context.close();
+      } catch {
+        // ignore audio cleanup errors
+      }
 
       playerRef.current = null;
       cameraRef.current = null;
@@ -547,9 +832,6 @@ export default function App() {
     onKeyDown,
     onKeyUp,
     onResize,
-    updatePrompt,
-    colliders,
-    targets,
   ]);
 
   // Handle click to start
@@ -590,6 +872,9 @@ export default function App() {
               prompt={prompt}
               started={started}
               locked={locked}
+              onRestart={restart}
+              performanceStats={performanceStats}
+              showPerformance={true}
             />
             
             <Messages messages={messages} />

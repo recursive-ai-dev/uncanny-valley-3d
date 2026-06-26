@@ -1,5 +1,6 @@
 import * as THREE from "three";
 import { CollisionBox, GameConfig } from "../types/game";
+import { SpatialGrid } from "./SpatialGrid";
 
 /**
  * Creates a collision box for a 3D object
@@ -48,29 +49,35 @@ export function canMoveTo(
   nextPosition: THREE.Vector3,
   colliders: CollisionBox[],
   playerRadius: number,
-  config: GameConfig
+  config: GameConfig,
+  spatialGrid?: SpatialGrid
 ): THREE.Vector3 {
   const result = nextPosition.clone();
   
   // Create a sphere for the player at next position
   const playerSphere = new THREE.Sphere(nextPosition.clone().setY(1), playerRadius);
   
+  // Use spatial grid if available for optimized collision detection
+  const collidersToCheck = spatialGrid
+    ? spatialGrid.getNearby(nextPosition.x, nextPosition.z)
+    : colliders;
+  
   // Check if the sphere intersects with any expanded collision boxes
-  for (const collider of colliders) {
+  for (const collider of collidersToCheck) {
     const expandedBox = collider.box.clone().expandByScalar(playerRadius);
     
     if (sphereIntersectsBox(playerSphere, expandedBox)) {
       // If collision detected, try axis-aligned resolution
       // First try X-axis only
       const testX = new THREE.Vector3(nextPosition.x, 1, currentPosition.z);
-      if (!wouldCollide(testX, colliders, playerRadius)) {
+      if (!wouldCollide(testX, collidersToCheck, playerRadius)) {
         result.z = currentPosition.z;
         continue;
       }
-      
+
       // Then try Z-axis only
       const testZ = new THREE.Vector3(currentPosition.x, 1, nextPosition.z);
-      if (!wouldCollide(testZ, colliders, playerRadius)) {
+      if (!wouldCollide(testZ, collidersToCheck, playerRadius)) {
         result.x = currentPosition.x;
         continue;
       }
@@ -90,7 +97,7 @@ export function canMoveTo(
 /**
  * Checks if a sphere intersects with a box
  */
-function sphereIntersectsBox(sphere: THREE.Sphere, box: THREE.Box3): boolean {
+export function sphereIntersectsBox(sphere: THREE.Sphere, box: THREE.Box3): boolean {
   const center = sphere.center;
   const radius = sphere.radius;
   
@@ -119,7 +126,7 @@ export function createHouseColliders(
   const colliders: CollisionBox[] = [];
   
   for (let i = 0; i < housePositions.length; i++) {
-    const [x, z, rotation, scale, color] = housePositions[i];
+    const [x, z, , scale, ] = housePositions[i];
     const half = baseSize * scale;
     colliders.push({
       box: new THREE.Box3(

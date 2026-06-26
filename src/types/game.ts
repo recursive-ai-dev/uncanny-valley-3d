@@ -1,7 +1,7 @@
 import * as THREE from "three";
 
 // Target types for interactive objects
-export type TargetKind = "villager" | "sign" | "well";
+export type TargetKind = "villager" | "sign" | "well" | "door";
 
 // Game target definition
 export interface GameTarget {
@@ -19,6 +19,7 @@ export interface Progress {
   villagers: number;
   signRead: boolean;
   wellSeen: boolean;
+  doorFound: boolean;
 }
 
 // Collision box with metadata

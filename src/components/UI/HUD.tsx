@@ -5,9 +5,18 @@ interface HUDProps {
   prompt: string | null;
   started: boolean;
   locked: boolean;
+  onRestart?: () => void;
+  performanceStats?: {
+    fps: number;
+    frameTime: number;
+    collidersChecked: number;
+    objectsCulled: number;
+    memory: number;
+  };
+  showPerformance?: boolean;
 }
 
-export function HUD({ progress, prompt, started, locked }: HUDProps) {
+export function HUD({ progress, prompt, started, locked, onRestart, performanceStats, showPerformance }: HUDProps) {
   return (
     <>
       {/* Vignette and gradient overlays */}
@@ -36,6 +45,14 @@ export function HUD({ progress, prompt, started, locked }: HUDProps) {
           <span className="bg-black/25 px-2.5 py-1 backdrop-blur-sm">E interact</span>
           <span className="bg-black/25 px-2.5 py-1 backdrop-blur-sm">Shift run</span>
         </div>
+        {onRestart && (
+          <button
+            onClick={onRestart}
+            className="pointer-events-auto mt-2 text-xs uppercase tracking-[0.2em] text-stone-200/50 underline transition hover:text-stone-100"
+          >
+            Begin again
+          </button>
+        )}
       </section>
 
       {/* Top-right progress tracker */}
@@ -43,6 +60,18 @@ export function HUD({ progress, prompt, started, locked }: HUDProps) {
         <div>Villagers approached: {progress.villagers}/7</div>
         <div>Sign: {progress.signRead ? "read" : "unread"}</div>
         <div>Well: {progress.wellSeen ? "seen" : "unseen"}</div>
+        <div>Door: {progress.doorFound ? "found" : "hidden"}</div>
+        
+        {/* Performance stats */}
+        {showPerformance && performanceStats && (
+          <div className="mt-2 bg-black/30 p-2 backdrop-blur-sm">
+            <div>FPS: {performanceStats.fps}</div>
+            <div>Frame: {performanceStats.frameTime}ms</div>
+            <div>Colliders: {performanceStats.collidersChecked}</div>
+            <div>Culled: {performanceStats.objectsCulled}</div>
+            <div>Memory: {performanceStats.memory}MB</div>
+          </div>
+        )}
       </section>
 
       {/* Interaction prompt */}
@@ -52,15 +81,6 @@ export function HUD({ progress, prompt, started, locked }: HUDProps) {
         </div>
       )}
 
-      {/* Return button when pointer lock is lost */}
-      {!locked && started && (
-        <button
-          className="absolute left-1/2 top-1/2 -translate-x-1/2 -translate-y-1/2 border border-stone-100/35 bg-black/55 px-6 py-3 text-sm uppercase tracking-[0.22em] text-stone-100 backdrop-blur-md transition hover:bg-stone-100 hover:text-stone-950"
-          type="button"
-        >
-          Click to return
-        </button>
-      )}
     </>
   );
 }
