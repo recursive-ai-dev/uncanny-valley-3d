@@ -1,3 +1,4 @@
+import GrassWorker from "./utils/grassWorker?worker";
 import { useRef, useState, useCallback, useEffect } from "react";
 import * as THREE from "three";
 import { ErrorBoundary } from "./components/UI/ErrorBoundary";
@@ -388,37 +389,31 @@ export default function App() {
     square.material = sharedMaterials.path;
     scene.add(square);
 
-    // Chunk 2: Grass - split into smaller chunks to prevent blocking
-    // This is the most expensive operation (2600 instances)
+    // Chunk 2: Grass - using Web Worker for offloading
     setTimeout(() => {
       setLoadingProgress(15);
       setLoadingStatus("Creating grass...");
       
-      const grassGeometry = new THREE.PlaneGeometry(0.14, 1.05);
-      grassGeometry.translate(0, 0.52, 0);
-      const grass = new THREE.InstancedMesh(grassGeometry, sharedMaterials.grass, 2600);
-      const dummy = new THREE.Object3D();
-      
-      // Process grass in chunks of 400
-      const grassChunkSize = 400;
-      for (let i = 0; i < 2600; i += grassChunkSize) {
-        const end = Math.min(i + grassChunkSize, 2600);
-        for (let index = i; index < end; index++) {
-          const x = random() * 160 - 80;
-          const z = random() * 130 - 84;
-          const nearPath = Math.abs(x) < 3.1 && z < 22 && z > -72;
-          const villageSquare = Math.hypot(x, z + 48) < 17.2;
-          dummy.position.set(x, 0.025, z);
-          dummy.rotation.set(0, random() * Math.PI, (random() - 0.5) * 0.16);
-          const height = nearPath || villageSquare ? 0.22 + random() * 0.26 : 0.52 + random() * 1.25;
-          dummy.scale.set(0.8 + random() * 1.8, height, 0.8 + random() * 0.6);
-          dummy.updateMatrix();
-          grass.setMatrixAt(index, dummy.matrix);
+      const worker = new GrassWorker();
+      worker.onmessage = (e) => {
+        const { matrices } = e.data;
+        const grassGeometry = new THREE.PlaneGeometry(0.14, 1.05);
+        grassGeometry.translate(0, 0.52, 0);
+        const grass = new THREE.InstancedMesh(grassGeometry, sharedMaterials.grass, 2600);
+
+        const matrix = new THREE.Matrix4();
+        for (let i = 0; i < 2600; i++) {
+          matrix.fromArray(matrices, i * 16);
+          grass.setMatrixAt(i, matrix);
         }
-        setLoadingProgress(15 + Math.round((end / 2600) * 10));
-      }
-      grass.instanceMatrix.needsUpdate = true;
-      scene.add(grass);
+
+        grass.instanceMatrix.needsUpdate = true;
+        scene.add(grass);
+        worker.terminate();
+        setLoadingProgress(25);
+      };
+
+      worker.postMessage({ count: 2600, seed: 7 });
     }, 0);
 
     // Chunk 3: Houses
